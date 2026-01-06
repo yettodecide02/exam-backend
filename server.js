@@ -17,6 +17,7 @@ app.use(express.json({ limit: "10mb" })); // Increase limit for base64 images
 app.use(cors());
 
 // Routes
+
 app.use("/api/auth", authRoutes);
 
 // Questions routes
