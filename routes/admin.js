@@ -1,0 +1,587 @@
+const express = require("express");
+const bcrypt = require("bcryptjs");
+const { PrismaClient } = require("@prisma/client");
+const { authMiddleware, adminMiddleware } = require("../middleware/auth");
+const XLSX = require("xlsx");
+
+const router = express.Router();
+const prisma = new PrismaClient();
+
+// Apply auth and admin middleware to all routes
+router.use(authMiddleware, adminMiddleware);
+
+// Create Student (Admin only)
+router.post("/students", async (req, res) => {
+  try {
+    const { rollNo, password, name } = req.body;
+
+    if (!rollNo || !password || !name) {
+      return res
+        .status(400)
+        .json({ error: "Roll No, password, and name are required" });
+    }
+
+    const existingUser = await prisma.user.findUnique({ where: { rollNo } });
+    if (existingUser) {
+      return res.status(400).json({ error: "Roll No already exists" });
+    }
+
+    const hashedPassword = await bcrypt.hash(password, 10);
+
+    const student = await prisma.user.create({
+      data: {
+        rollNo,
+        password: hashedPassword,
+        name,
+        role: "STUDENT",
+        createdByAdminId: req.user.id,
+      },
+    });
+
+    res.status(201).json({
+      message: "Student created successfully",
+      student: {
+        id: student.id,
+        rollNo: student.rollNo,
+        name: student.name,
+        plainPassword: password, // Return plain password so admin can note it
+        role: student.role,
+      },
+    });
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: "Server error" });
+  }
+});
+
+// Get all students created by this admin
+router.get("/students", async (req, res) => {
+  try {
+    const students = await prisma.user.findMany({
+      where: { createdByAdminId: req.user.id, role: "STUDENT" },
+      include: {
+        studentSubmissions: {
+          include: { result: true },
+        },
+      },
+      orderBy: { createdAt: "desc" },
+    });
+
+    res.json({
+      students: students.map((student) => ({
+        id: student.id,
+        rollNo: student.rollNo,
+        name: student.name,
+        role: student.role,
+        createdAt: student.createdAt,
+        examsTaken: student.studentSubmissions.length,
+        averageScore: student.studentSubmissions.filter((s) => s.result).length
+          ? (
+              student.studentSubmissions.reduce(
+                (sum, sub) => sum + (sub.result?.percentage || 0),
+                0
+              ) / student.studentSubmissions.filter((s) => s.result).length
+            ).toFixed(2)
+          : null,
+      })),
+    });
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: "Server error" });
+  }
+});
+
+// Get specific student details (showing password field for admin reference)
+router.get("/students/:id", async (req, res) => {
+  try {
+    const student = await prisma.user.findUnique({
+      where: { id: parseInt(req.params.id) },
+      include: {
+        studentSubmissions: {
+          include: {
+            exam: {
+              include: {
+                examQuestions: {
+                  include: { question: true },
+                  orderBy: { order: "asc" },
+                },
+              },
+            },
+            result: true,
+            answers: {
+              include: { question: true },
+            },
+          },
+          orderBy: { startTime: "desc" },
+        },
+      },
+    });
+
+    if (!student) {
+      return res.status(404).json({ error: "Student not found" });
+    }
+
+    if (student.createdByAdminId !== req.user.id) {
+      return res.status(403).json({ error: "Unauthorized" });
+    }
+
+    res.json({
+      student: {
+        id: student.id,
+        rollNo: student.rollNo,
+        name: student.name,
+        role: student.role,
+        createdAt: student.createdAt,
+        submissions: student.studentSubmissions.map((sub) => {
+          // Build a map of question IDs to student answers
+          const answerMap = {};
+          sub.answers.forEach((ans) => {
+            answerMap[ans.questionId] = ans.selectedAnswer;
+          });
+
+          // Build question details
+          const questionDetails = sub.exam.examQuestions.map((eq) => {
+            const attempted = answerMap.hasOwnProperty(eq.questionId);
+            const selectedAnswer = answerMap[eq.questionId];
+            const correctAnswer = eq.question.correctAnswer;
+            const correct = attempted && selectedAnswer === correctAnswer;
+
+            return {
+              order: eq.order,
+              questionText: eq.question.questionText,
+              questionId: eq.question.id,
+              attempted,
+              selectedAnswer: selectedAnswer || null,
+              correctAnswer: correctAnswer,
+              correct,
+            };
+          });
+
+          return {
+            id: sub.id,
+            examId: sub.examId,
+            exam: {
+              title: sub.exam.title,
+            },
+            startTime: sub.startTime,
+            endTime: sub.endTime,
+            submitted: sub.submitted,
+            score: sub.score,
+            result: sub.result
+              ? {
+                  totalMarks: sub.result.totalMarks,
+                  obtainedMarks: sub.result.obtainedMarks,
+                  percentage: sub.result.percentage,
+                  correctAnswers: sub.result.correctAnswers,
+                  totalQuestions: sub.result.totalQuestions,
+                  questionDetails,
+                }
+              : null,
+            answerCount: sub.answers.length,
+          };
+        }),
+      },
+    });
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: "Server error" });
+  }
+});
+
+// Update student name
+router.put("/students/:id", async (req, res) => {
+  try {
+    const { name } = req.body;
+    const studentId = parseInt(req.params.id);
+
+    const student = await prisma.user.findUnique({ where: { id: studentId } });
+
+    if (!student) {
+      return res.status(404).json({ error: "Student not found" });
+    }
+
+    if (student.createdByAdminId !== req.user.id) {
+      return res.status(403).json({ error: "Unauthorized" });
+    }
+
+    const updatedStudent = await prisma.user.update({
+      where: { id: studentId },
+      data: { name },
+    });
+
+    res.json({
+      message: "Student updated successfully",
+      student: {
+        id: updatedStudent.id,
+        rollNo: updatedStudent.rollNo,
+        name: updatedStudent.name,
+        role: updatedStudent.role,
+      },
+    });
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: "Server error" });
+  }
+});
+
+// Delete student
+router.delete("/students/:id", async (req, res) => {
+  try {
+    const studentId = parseInt(req.params.id);
+
+    const student = await prisma.user.findUnique({ where: { id: studentId } });
+
+    if (!student) {
+      return res.status(404).json({ error: "Student not found" });
+    }
+
+    if (student.createdByAdminId !== req.user.id) {
+      return res.status(403).json({ error: "Unauthorized" });
+    }
+
+    await prisma.user.delete({ where: { id: studentId } });
+
+    res.json({ message: "Student deleted successfully" });
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: "Server error" });
+  }
+});
+
+// Get exam report with detailed statistics
+router.get(
+  "/exams/:examId/report",
+  authMiddleware,
+  adminMiddleware,
+  async (req, res) => {
+    try {
+      const examId = parseInt(req.params.examId);
+
+      const exam = await prisma.exam.findUnique({
+        where: { id: examId },
+        include: {
+          examQuestions: {
+            include: { question: true },
+            orderBy: { order: "asc" },
+          },
+          studentSubmissions: {
+            include: {
+              student: true,
+              result: true,
+              answers: {
+                include: { question: true },
+              },
+            },
+          },
+        },
+      });
+
+      if (!exam) {
+        return res.status(404).json({ error: "Exam not found" });
+      }
+
+      // Verify admin owns this exam by checking if any of their students took it
+      const adminStudents = await prisma.user.findMany({
+        where: { createdByAdminId: req.user.id },
+        select: { id: true },
+      });
+      const adminStudentIds = adminStudents.map((s) => s.id);
+
+      const adminSubmissions = exam.studentSubmissions.filter((sub) =>
+        adminStudentIds.includes(sub.studentId)
+      );
+
+      if (adminSubmissions.length === 0) {
+        return res
+          .status(403)
+          .json({ error: "No students from your list took this exam" });
+      }
+
+      // Calculate statistics
+      const totalStudents = adminStudents.length;
+      const attemptedStudents = adminSubmissions.length;
+      const attendancePercentage =
+        totalStudents > 0
+          ? ((attemptedStudents / totalStudents) * 100).toFixed(2)
+          : 0;
+
+      const results = adminSubmissions.filter((sub) => sub.result);
+      const scores = results.map((sub) => sub.result.percentage);
+
+      const avgScore =
+        scores.length > 0
+          ? (scores.reduce((a, b) => a + b, 0) / scores.length).toFixed(2)
+          : 0;
+
+      // Question-wise accuracy
+      const questionStats = {};
+      exam.examQuestions.forEach((eq) => {
+        questionStats[eq.questionId] = {
+          questionId: eq.questionId,
+          order: eq.order,
+          questionText: eq.question.questionText.substring(0, 100),
+          totalAttempts: 0,
+          correctAnswers: 0,
+          accuracy: 0,
+        };
+      });
+
+      adminSubmissions.forEach((sub) => {
+        sub.answers.forEach((answer) => {
+          if (questionStats[answer.questionId]) {
+            questionStats[answer.questionId].totalAttempts++;
+            if (answer.selectedAnswer === answer.question.correctAnswer) {
+              questionStats[answer.questionId].correctAnswers++;
+            }
+          }
+        });
+      });
+
+      Object.keys(questionStats).forEach((qId) => {
+        const stats = questionStats[qId];
+        if (stats.totalAttempts > 0) {
+          stats.accuracy = (
+            (stats.correctAnswers / stats.totalAttempts) *
+            100
+          ).toFixed(2);
+        }
+      });
+
+      res.json({
+        exam: {
+          id: exam.id,
+          title: exam.title,
+          description: exam.description,
+          totalDuration: exam.totalDuration,
+          scheduledTime: exam.scheduledTime,
+          status: exam.status,
+        },
+        statistics: {
+          totalStudents,
+          attemptedStudents,
+          attendancePercentage: parseFloat(attendancePercentage),
+          averageScore: parseFloat(avgScore),
+          highestScore: scores.length > 0 ? Math.max(...scores) : 0,
+          lowestScore: scores.length > 0 ? Math.min(...scores) : 0,
+        },
+        submissions: adminSubmissions.map((sub) => ({
+          studentId: sub.studentId,
+          studentName: sub.student.name,
+          studentRollNo: sub.student.rollNo,
+          startTime: sub.startTime,
+          endTime: sub.endTime,
+          submitted: sub.submitted,
+          score: sub.score,
+          percentage: sub.result?.percentage || 0,
+          correctAnswers: sub.result?.correctAnswers || 0,
+          totalQuestions: sub.result?.totalQuestions || 0,
+        })),
+        questionStats: Object.values(questionStats).sort(
+          (a, b) => a.order - b.order
+        ),
+      });
+    } catch (error) {
+      console.error(error);
+      res.status(500).json({ error: "Server error" });
+    }
+  }
+);
+
+// Export exam report as Excel
+router.get(
+  "/exams/:examId/report/excel",
+  authMiddleware,
+  adminMiddleware,
+  async (req, res) => {
+    try {
+      const examId = parseInt(req.params.examId);
+
+      const exam = await prisma.exam.findUnique({
+        where: { id: examId },
+        include: {
+          examQuestions: {
+            include: { question: true },
+            orderBy: { order: "asc" },
+          },
+          studentSubmissions: {
+            include: {
+              student: true,
+              result: true,
+              answers: {
+                include: { question: true },
+              },
+            },
+          },
+        },
+      });
+
+      if (!exam) {
+        return res.status(404).json({ error: "Exam not found" });
+      }
+
+      // Verify admin owns this exam by checking if any of their students took it
+      const adminStudents = await prisma.user.findMany({
+        where: { createdByAdminId: req.user.id },
+        select: { id: true },
+      });
+      const adminStudentIds = adminStudents.map((s) => s.id);
+
+      const adminSubmissions = exam.studentSubmissions.filter((sub) =>
+        adminStudentIds.includes(sub.studentId)
+      );
+
+      if (adminSubmissions.length === 0) {
+        return res
+          .status(403)
+          .json({ error: "No students from your list took this exam" });
+      }
+
+      // Create workbook with multiple sheets
+      const workbook = XLSX.utils.book_new();
+
+      // Sheet 1: Summary Statistics
+      const totalStudents = adminStudents.length;
+      const attemptedStudents = adminSubmissions.length;
+      const results = adminSubmissions.filter((sub) => sub.result);
+      const scores = results.map((sub) => sub.result.percentage);
+
+      const summaryData = [
+        { Metric: "Exam Title", Value: exam.title },
+        { Metric: "Total Duration (minutes)", Value: exam.totalDuration },
+        {
+          Metric: "Scheduled Time",
+          Value: exam.scheduledTime?.toLocaleString() || "N/A",
+        },
+        { Metric: "Total Students", Value: totalStudents },
+        { Metric: "Students Attempted", Value: attemptedStudents },
+        {
+          Metric: "Attendance %",
+          Value:
+            totalStudents > 0
+              ? ((attemptedStudents / totalStudents) * 100).toFixed(2)
+              : 0,
+        },
+        {
+          Metric: "Average Score %",
+          Value:
+            scores.length > 0
+              ? (scores.reduce((a, b) => a + b, 0) / scores.length).toFixed(2)
+              : 0,
+        },
+        {
+          Metric: "Highest Score %",
+          Value: scores.length > 0 ? Math.max(...scores) : 0,
+        },
+        {
+          Metric: "Lowest Score %",
+          Value: scores.length > 0 ? Math.min(...scores) : 0,
+        },
+        { Metric: "Export Date", Value: new Date().toLocaleString() },
+      ];
+
+      const summarySheet = XLSX.utils.json_to_sheet(summaryData);
+      summarySheet["!cols"] = [{ wch: 30 }, { wch: 20 }];
+      XLSX.utils.book_append_sheet(workbook, summarySheet, "Summary");
+
+      // Sheet 2: Student Submissions
+      const submissionsData = adminSubmissions.map((sub) => ({
+        "Student Name": sub.student.name,
+        "Roll No": sub.student.rollNo,
+        "Start Time": sub.startTime?.toLocaleString() || "N/A",
+        "End Time": sub.endTime?.toLocaleString() || "N/A",
+        Submitted: sub.submitted ? "Yes" : "No",
+        Score: sub.score || "N/A",
+        "Percentage %": sub.result?.percentage || "N/A",
+        "Correct Answers": sub.result?.correctAnswers || 0,
+        "Total Questions": sub.result?.totalQuestions || 0,
+      }));
+
+      const submissionsSheet = XLSX.utils.json_to_sheet(submissionsData);
+      submissionsSheet["!cols"] = [
+        { wch: 20 },
+        { wch: 12 },
+        { wch: 20 },
+        { wch: 20 },
+        { wch: 10 },
+        { wch: 8 },
+        { wch: 12 },
+        { wch: 15 },
+        { wch: 15 },
+      ];
+      XLSX.utils.book_append_sheet(workbook, submissionsSheet, "Submissions");
+
+      // Sheet 3: Question Analytics
+      const questionStats = {};
+      exam.examQuestions.forEach((eq) => {
+        questionStats[eq.questionId] = {
+          "Question #": eq.order,
+          "Question Text": eq.question.questionText.substring(0, 100),
+          "Total Attempts": 0,
+          "Correct Answers": 0,
+          "Accuracy %": 0,
+        };
+      });
+
+      adminSubmissions.forEach((sub) => {
+        sub.answers.forEach((answer) => {
+          if (questionStats[answer.questionId]) {
+            questionStats[answer.questionId]["Total Attempts"]++;
+            if (answer.selectedAnswer === answer.question.correctAnswer) {
+              questionStats[answer.questionId]["Correct Answers"]++;
+            }
+          }
+        });
+      });
+
+      Object.keys(questionStats).forEach((qId) => {
+        const stats = questionStats[qId];
+        if (stats["Total Attempts"] > 0) {
+          stats["Accuracy %"] = (
+            (stats["Correct Answers"] / stats["Total Attempts"]) *
+            100
+          ).toFixed(2);
+        }
+      });
+
+      const questionsArray = Object.values(questionStats).sort(
+        (a, b) => a["Question #"] - b["Question #"]
+      );
+
+      const questionsSheet = XLSX.utils.json_to_sheet(questionsArray);
+      questionsSheet["!cols"] = [
+        { wch: 12 },
+        { wch: 50 },
+        { wch: 15 },
+        { wch: 15 },
+        { wch: 12 },
+      ];
+      XLSX.utils.book_append_sheet(
+        workbook,
+        questionsSheet,
+        "Question Analytics"
+      );
+
+      // Generate file
+      const fileName = `${exam.title.replace(
+        /\s+/g,
+        "_"
+      )}_Report_${new Date().getTime()}.xlsx`;
+      const buffer = XLSX.write(workbook, { bookType: "xlsx", type: "buffer" });
+
+      res.setHeader(
+        "Content-Type",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+      );
+      res.setHeader(
+        "Content-Disposition",
+        `attachment; filename="${fileName}"`
+      );
+      res.send(buffer);
+    } catch (error) {
+      console.error(error);
+      res.status(500).json({ error: "Server error" });
+    }
+  }
+);
+
+module.exports = router;

@@ -1,0 +1,179 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  ADMIN
+  STUDENT
+}
+
+enum QuestionType {
+  MCQ
+  FILL_IN_THE_BLANKS
+}
+
+enum ExamStatus {
+  DRAFT
+  PUBLISHED
+  CLOSED
+}
+
+model User {
+  id            Int     @id @default(autoincrement())
+  rollNo        String  @unique
+  password      String
+  name          String
+  role          Role    @default(STUDENT)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  // Relations
+  studentSubmissions StudentSubmission[]
+  studentAnswers     StudentAnswer[]
+  results            Result[]
+  createdStudents    User[] @relation("AdminStudents")
+  createdBy          User? @relation("AdminStudents", fields: [createdByAdminId], references: [id])
+  createdByAdminId   Int?
+
+  @@map("users")
+}
+
+model Question {
+  id            Int     @id @default(autoincrement())
+  questionText  String
+  questionImage String? // Base64 encoded image data
+  questionType  QuestionType
+  correctAnswer String // For MCQ: option id, For T/F: "true" or "false"
+  marks         Int     @default(1)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  // Relations
+  options       Option[]
+  examQuestions ExamQuestion[]
+  studentAnswers StudentAnswer[] @relation("StudentAnswerQuestion")
+
+  @@map("questions")
+}
+
+model Option {
+  id        Int     @id @default(autoincrement())
+  optionText String?
+  optionImage String? // Base64 encoded image data
+  order     Int     // A, B, C, D etc (1, 2, 3, 4)
+
+  questionId Int
+  question   Question @relation(fields: [questionId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([questionId, order])
+  @@map("options")
+}
+
+model Exam {
+  id              Int       @id @default(autoincrement())
+  title           String
+  description     String?
+  totalDuration   Int       // in minutes
+  scheduledTime   DateTime? // When exam starts
+  status          ExamStatus @default(DRAFT)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  // Relations
+  examQuestions   ExamQuestion[]
+  studentSubmissions StudentSubmission[]
+
+  @@map("exams")
+}
+
+model ExamQuestion {
+  id        Int @id @default(autoincrement())
+  order     Int // Question order in exam
+  
+  examId    Int
+  exam      Exam @relation(fields: [examId], references: [id], onDelete: Cascade)
+  
+  questionId Int
+  question   Question @relation(fields: [questionId], references: [id], onDelete: Restrict)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([examId, questionId])
+  @@map("exam_questions")
+}
+
+model StudentSubmission {
+  id              Int     @id @default(autoincrement())
+  startTime       DateTime
+  endTime         DateTime?
+  submitted       Boolean @default(false)
+  score           Int?
+
+  studentId       Int
+  student         User @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  
+  examId          Int
+  exam            Exam @relation(fields: [examId], references: [id], onDelete: Cascade)
+
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  // Relations
+  answers         StudentAnswer[]
+  result          Result?
+
+  @@unique([studentId, examId]) // Only one submission per student per exam
+  @@map("student_submissions")
+}
+
+model StudentAnswer {
+  id              Int     @id @default(autoincrement())
+  selectedAnswer  String  // Option id or answer text
+
+  studentId       Int
+  student         User @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  
+  submissionId    Int
+  submission      StudentSubmission @relation(fields: [submissionId], references: [id], onDelete: Cascade)
+  
+  questionId      Int
+  question        Question @relation("StudentAnswerQuestion", fields: [questionId], references: [id], onDelete: Restrict)
+
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@unique([submissionId, questionId])
+  @@map("student_answers")
+}
+
+model Result {
+  id              Int     @id @default(autoincrement())
+  totalMarks      Int
+  obtainedMarks   Int
+  percentage      Float
+  correctAnswers  Int
+  totalQuestions  Int
+
+  studentId       Int
+  student         User @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  
+  submissionId    Int @unique
+  submission      StudentSubmission @relation(fields: [submissionId], references: [id], onDelete: Cascade)
+
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@map("results")
+}
