@@ -69,6 +69,7 @@ router.get("/", authMiddleware, adminMiddleware, async (req, res) => {
           orderBy: { order: "asc" },
         },
       },
+      orderBy: { id: "asc" },
     });
 
     res.json({ questions });
