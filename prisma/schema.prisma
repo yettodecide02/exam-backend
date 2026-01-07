@@ -93,8 +93,21 @@ model Exam {
   // Relations
   examQuestions   ExamQuestion[]
   studentSubmissions StudentSubmission[]
+  examKeys        ExamKey[]
 
   @@map("exams")
+}
+
+model ExamKey {
+  id            Int     @id @default(autoincrement())
+  data          Bytes   // PDF file stored as binary data
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  examId        Int
+  exam          Exam @relation(fields: [examId], references: [id], onDelete: Cascade)
+
+  @@map("exam_keys")
 }
 
 model ExamQuestion {

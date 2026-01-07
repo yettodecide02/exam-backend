@@ -77,13 +77,15 @@ router.get("/", authMiddleware, studentMiddleware, async (req, res) => {
       where: { status: "PUBLISHED" },
       include: {
         _count: {
-          select: { examQuestions: true },
+          select: {
+            examQuestions: true,
+            examKeys: true, // 👈 count keys
+          },
         },
       },
       orderBy: { createdAt: "desc" },
     });
 
-    // Add access status for each exam
     const examsWithStatus = exams.map((exam) => {
       let accessStatus = "not_scheduled";
       let accessibleAt = null;
@@ -91,10 +93,10 @@ router.get("/", authMiddleware, studentMiddleware, async (req, res) => {
 
       if (exam.scheduledTime) {
         const fiveMinBefore = new Date(
-          exam.scheduledTime.getTime() - 5 * 60000
+          exam.scheduledTime.getTime() - 5 * 60 * 1000
         );
         const examEndTime = new Date(
-          exam.scheduledTime.getTime() + exam.totalDuration * 60000
+          exam.scheduledTime.getTime() + exam.totalDuration * 60 * 1000
         );
 
         if (now < fiveMinBefore) {
@@ -113,6 +115,7 @@ router.get("/", authMiddleware, studentMiddleware, async (req, res) => {
 
       return {
         ...exam,
+        hasAnswerKey: exam._count.examKeys > 0, // ✅ key exists
         accessStatus,
         accessibleAt,
         canAccess,
@@ -125,6 +128,7 @@ router.get("/", authMiddleware, studentMiddleware, async (req, res) => {
     res.status(500).json({ error: "Server error" });
   }
 });
+
 
 // Get single exam with questions (student)
 router.get("/:id", authMiddleware, studentMiddleware, async (req, res) => {
