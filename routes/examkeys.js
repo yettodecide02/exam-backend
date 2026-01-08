@@ -98,13 +98,6 @@ router.get("/:examId", authMiddleware, async (req, res) => {
 });
 
 
-/**
- * =========================================================
- * DELETE EXAM KEY
- * Admin only
- * DELETE /api/examkeys/:keyId
- * =========================================================
- */
 router.delete("/:keyId", authMiddleware, adminMiddleware, async (req, res) => {
   try {
     const keyId = Number(req.params.keyId);

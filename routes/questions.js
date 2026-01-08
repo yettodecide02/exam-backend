@@ -5,6 +5,9 @@ const { authMiddleware, adminMiddleware } = require("../middleware/auth");
 const router = express.Router();
 const prisma = new PrismaClient();
 
+const VALID_SUBJECTS = ["MATH", "PHYSICS", "CHEMISTRY"];
+const VALID_QUESTION_TYPES = ["MCQ", "FILL_IN_THE_BLANKS"];
+
 // Create question (Admin only)
 router.post("/", authMiddleware, adminMiddleware, async (req, res) => {
   try {
@@ -12,20 +15,24 @@ router.post("/", authMiddleware, adminMiddleware, async (req, res) => {
       questionText,
       questionImage,
       questionType,
+      subject,
       correctAnswer,
       marks,
       options,
     } = req.body;
 
-    if (!questionText || !questionType || !correctAnswer) {
+    if (!questionText || !questionType || !correctAnswer || !subject) {
       return res.status(400).json({ error: "Missing required fields" });
     }
 
-    if (!["MCQ", "FILL_IN_THE_BLANKS"].includes(questionType)) {
+    if (!VALID_QUESTION_TYPES.includes(questionType)) {
       return res.status(400).json({ error: "Invalid question type" });
     }
 
-    // Validate options only for MCQ
+    if (!VALID_SUBJECTS.includes(subject)) {
+      return res.status(400).json({ error: "Invalid subject" });
+    }
+
     if (questionType === "MCQ" && (!options || options.length === 0)) {
       return res.status(400).json({ error: "MCQ questions must have options" });
     }
@@ -35,6 +42,7 @@ router.post("/", authMiddleware, adminMiddleware, async (req, res) => {
         questionText,
         questionImage: questionImage || null,
         questionType,
+        subject,
         correctAnswer,
         marks: marks || 1,
         options:
@@ -49,7 +57,7 @@ router.post("/", authMiddleware, adminMiddleware, async (req, res) => {
             : undefined,
       },
       include: {
-        options: true,
+        options: { orderBy: { order: "asc" } },
       },
     });
 
@@ -65,9 +73,7 @@ router.get("/", authMiddleware, adminMiddleware, async (req, res) => {
   try {
     const questions = await prisma.question.findMany({
       include: {
-        options: {
-          orderBy: { order: "asc" },
-        },
+        options: { orderBy: { order: "asc" } },
       },
       orderBy: { id: "asc" },
     });
@@ -83,11 +89,9 @@ router.get("/", authMiddleware, adminMiddleware, async (req, res) => {
 router.get("/:id", authMiddleware, adminMiddleware, async (req, res) => {
   try {
     const question = await prisma.question.findUnique({
-      where: { id: parseInt(req.params.id) },
+      where: { id: Number(req.params.id) },
       include: {
-        options: {
-          orderBy: { order: "asc" },
-        },
+        options: { orderBy: { order: "asc" } },
       },
     });
 
@@ -109,36 +113,38 @@ router.put("/:id", authMiddleware, adminMiddleware, async (req, res) => {
       questionText,
       questionImage,
       questionType,
+      subject,
       correctAnswer,
       marks,
       options,
     } = req.body;
 
+    if (subject && !VALID_SUBJECTS.includes(subject)) {
+      return res.status(400).json({ error: "Invalid subject" });
+    }
+
+    if (questionType && !VALID_QUESTION_TYPES.includes(questionType)) {
+      return res.status(400).json({ error: "Invalid question type" });
+    }
+
     const question = await prisma.question.update({
-      where: { id: parseInt(req.params.id) },
+      where: { id: Number(req.params.id) },
       data: {
         questionText,
-        questionImage: questionImage || null,
+        questionImage: questionImage ?? null,
         questionType,
+        subject,
         correctAnswer,
         marks,
       },
-      include: {
-        options: {
-          orderBy: { order: "asc" },
-        },
-      },
     });
 
-    // Handle options only for MCQ questions
     if (questionType === "MCQ") {
       if (options && options.length > 0) {
-        // Delete existing options
         await prisma.option.deleteMany({
           where: { questionId: question.id },
         });
 
-        // Create new options
         await prisma.option.createMany({
           data: options.map((opt, index) => ({
             optionText: opt.text || null,
@@ -147,18 +153,21 @@ router.put("/:id", authMiddleware, adminMiddleware, async (req, res) => {
             questionId: question.id,
           })),
         });
-
-        question.options = options;
       }
     } else {
-      // Delete options for FILL_IN_THE_BLANKS
       await prisma.option.deleteMany({
         where: { questionId: question.id },
       });
-      question.options = [];
     }
 
-    res.json({ message: "Question updated", question });
+    const updatedQuestion = await prisma.question.findUnique({
+      where: { id: question.id },
+      include: {
+        options: { orderBy: { order: "asc" } },
+      },
+    });
+
+    res.json({ message: "Question updated", question: updatedQuestion });
   } catch (error) {
     console.error(error);
     res.status(500).json({ error: "Server error" });
@@ -169,7 +178,7 @@ router.put("/:id", authMiddleware, adminMiddleware, async (req, res) => {
 router.delete("/:id", authMiddleware, adminMiddleware, async (req, res) => {
   try {
     const question = await prisma.question.delete({
-      where: { id: parseInt(req.params.id) },
+      where: { id: Number(req.params.id) },
     });
 
     res.json({ message: "Question deleted", question });

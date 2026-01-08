@@ -386,22 +386,32 @@ router.get(
     }
   }
 );
+function safeFileName(name) {
+  return name
+    .replace(/[\r\n]+/g, " ")
+    .replace(/[^a-zA-Z0-9 _.-]/g, "")
+    .trim()
+    .substring(0, 100);
+}
 
-// Export exam report as Excel
+
 router.get(
   "/exams/:examId/report/excel",
   authMiddleware,
   adminMiddleware,
   async (req, res) => {
     try {
-      const examId = parseInt(req.params.examId);
+      const examId = Number(req.params.examId);
+      if (!examId || isNaN(examId)) {
+        return res.status(400).json({ error: "Invalid exam id" });
+      }
 
       const exam = await prisma.exam.findUnique({
         where: { id: examId },
         include: {
           examQuestions: {
-            include: { question: true },
             orderBy: { order: "asc" },
+            include: { question: true },
           },
           studentSubmissions: {
             include: {
@@ -419,11 +429,17 @@ router.get(
         return res.status(404).json({ error: "Exam not found" });
       }
 
-      // Verify admin owns this exam by checking if any of their students took it
       const adminStudents = await prisma.user.findMany({
         where: { createdByAdminId: req.user.id },
         select: { id: true },
       });
+
+      if (adminStudents.length === 0) {
+        return res
+          .status(400)
+          .json({ error: "No students found for this admin" });
+      }
+
       const adminStudentIds = adminStudents.map((s) => s.id);
 
       const adminSubmissions = exam.studentSubmissions.filter((sub) =>
@@ -436,21 +452,25 @@ router.get(
           .json({ error: "No students from your list took this exam" });
       }
 
-      // Create workbook with multiple sheets
+      /* ---------- Workbook ---------- */
       const workbook = XLSX.utils.book_new();
 
-      // Sheet 1: Summary Statistics
       const totalStudents = adminStudents.length;
       const attemptedStudents = adminSubmissions.length;
-      const results = adminSubmissions.filter((sub) => sub.result);
-      const scores = results.map((sub) => sub.result.percentage);
 
+      const scores = adminSubmissions
+        .map((s) => s.result?.percentage)
+        .filter((p) => typeof p === "number");
+
+      /* ---------- Summary Sheet ---------- */
       const summaryData = [
         { Metric: "Exam Title", Value: exam.title },
         { Metric: "Total Duration (minutes)", Value: exam.totalDuration },
         {
           Metric: "Scheduled Time",
-          Value: exam.scheduledTime?.toLocaleString() || "N/A",
+          Value: exam.scheduledTime
+            ? new Date(exam.scheduledTime).toLocaleString()
+            : "N/A",
         },
         { Metric: "Total Students", Value: totalStudents },
         { Metric: "Students Attempted", Value: attemptedStudents },
@@ -459,14 +479,14 @@ router.get(
           Value:
             totalStudents > 0
               ? ((attemptedStudents / totalStudents) * 100).toFixed(2)
-              : 0,
+              : "0.00",
         },
         {
           Metric: "Average Score %",
           Value:
             scores.length > 0
               ? (scores.reduce((a, b) => a + b, 0) / scores.length).toFixed(2)
-              : 0,
+              : "0.00",
         },
         {
           Metric: "Highest Score %",
@@ -480,42 +500,50 @@ router.get(
       ];
 
       const summarySheet = XLSX.utils.json_to_sheet(summaryData);
-      summarySheet["!cols"] = [{ wch: 30 }, { wch: 20 }];
+      summarySheet["!cols"] = [{ wch: 30 }, { wch: 25 }];
       XLSX.utils.book_append_sheet(workbook, summarySheet, "Summary");
 
-      // Sheet 2: Student Submissions
+      /* ---------- Submissions Sheet ---------- */
       const submissionsData = adminSubmissions.map((sub) => ({
-        "Student Name": sub.student.name,
-        "Roll No": sub.student.rollNo,
-        "Start Time": sub.startTime?.toLocaleString() || "N/A",
-        "End Time": sub.endTime?.toLocaleString() || "N/A",
+        "Student Name": sub.student?.name || "N/A",
+        "Roll No": sub.student?.rollNo || "N/A",
+        "Start Time": sub.startTime
+          ? new Date(sub.startTime).toLocaleString()
+          : "N/A",
+        "End Time": sub.endTime
+          ? new Date(sub.endTime).toLocaleString()
+          : "N/A",
         Submitted: sub.submitted ? "Yes" : "No",
-        Score: sub.score || "N/A",
-        "Percentage %": sub.result?.percentage || "N/A",
-        "Correct Answers": sub.result?.correctAnswers || 0,
-        "Total Questions": sub.result?.totalQuestions || 0,
+        Score: sub.score ?? "N/A",
+        "Percentage %": sub.result?.percentage ?? "N/A",
+        "Correct Answers": sub.result?.correctAnswers ?? 0,
+        "Total Questions": sub.result?.totalQuestions ?? 0,
       }));
 
       const submissionsSheet = XLSX.utils.json_to_sheet(submissionsData);
       submissionsSheet["!cols"] = [
         { wch: 20 },
         { wch: 12 },
-        { wch: 20 },
-        { wch: 20 },
+        { wch: 22 },
+        { wch: 22 },
         { wch: 10 },
-        { wch: 8 },
-        { wch: 12 },
-        { wch: 15 },
-        { wch: 15 },
+        { wch: 10 },
+        { wch: 14 },
+        { wch: 18 },
+        { wch: 18 },
       ];
+
       XLSX.utils.book_append_sheet(workbook, submissionsSheet, "Submissions");
 
-      // Sheet 3: Question Analytics
+      /* ---------- Question Analytics ---------- */
       const questionStats = {};
+
       exam.examQuestions.forEach((eq) => {
         questionStats[eq.questionId] = {
           "Question #": eq.order,
-          "Question Text": eq.question.questionText.substring(0, 100),
+          "Question Text": eq.question?.questionText
+            ? eq.question.questionText.substring(0, 100)
+            : "[Image / No text]",
           "Total Attempts": 0,
           "Correct Answers": 0,
           "Accuracy %": 0,
@@ -523,63 +551,73 @@ router.get(
       });
 
       adminSubmissions.forEach((sub) => {
-        sub.answers.forEach((answer) => {
-          if (questionStats[answer.questionId]) {
-            questionStats[answer.questionId]["Total Attempts"]++;
-            if (answer.selectedAnswer === answer.question.correctAnswer) {
-              questionStats[answer.questionId]["Correct Answers"]++;
-            }
+        sub.answers.forEach((ans) => {
+          const stat = questionStats[ans.questionId];
+          if (!stat) return;
+
+          stat["Total Attempts"]++;
+
+          if (
+            ans.question &&
+            ans.selectedAnswer === ans.question.correctAnswer
+          ) {
+            stat["Correct Answers"]++;
           }
         });
       });
 
-      Object.keys(questionStats).forEach((qId) => {
-        const stats = questionStats[qId];
-        if (stats["Total Attempts"] > 0) {
-          stats["Accuracy %"] = (
-            (stats["Correct Answers"] / stats["Total Attempts"]) *
+      Object.values(questionStats).forEach((stat) => {
+        if (stat["Total Attempts"] > 0) {
+          stat["Accuracy %"] = (
+            (stat["Correct Answers"] / stat["Total Attempts"]) *
             100
           ).toFixed(2);
         }
       });
 
-      const questionsArray = Object.values(questionStats).sort(
-        (a, b) => a["Question #"] - b["Question #"]
+      const questionsSheet = XLSX.utils.json_to_sheet(
+        Object.values(questionStats).sort(
+          (a, b) => a["Question #"] - b["Question #"]
+        )
       );
 
-      const questionsSheet = XLSX.utils.json_to_sheet(questionsArray);
       questionsSheet["!cols"] = [
-        { wch: 12 },
-        { wch: 50 },
-        { wch: 15 },
-        { wch: 15 },
-        { wch: 12 },
+        { wch: 10 },
+        { wch: 55 },
+        { wch: 16 },
+        { wch: 18 },
+        { wch: 14 },
       ];
+
       XLSX.utils.book_append_sheet(
         workbook,
         questionsSheet,
         "Question Analytics"
       );
 
-      // Generate file
-      const fileName = `${exam.title.replace(
-        /\s+/g,
-        "_"
-      )}_Report_${new Date().getTime()}.xlsx`;
-      const buffer = XLSX.write(workbook, { bookType: "xlsx", type: "buffer" });
+      /* ---------- Send File ---------- */
+      const safeTitle = safeFileName(exam.title || "Exam_Report");
+      const fileName = `${safeTitle}_Report.xlsx`;
+
+      const buffer = XLSX.write(workbook, {
+        bookType: "xlsx",
+        type: "buffer",
+      });
 
       res.setHeader(
         "Content-Type",
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
       );
+
       res.setHeader(
         "Content-Disposition",
         `attachment; filename="${fileName}"`
       );
-      res.send(buffer);
-    } catch (error) {
-      console.error(error);
-      res.status(500).json({ error: "Server error" });
+
+      return res.send(buffer);
+    } catch (err) {
+      console.error("EXAM REPORT EXCEL ERROR:", err);
+      return res.status(500).json({ error: "Failed to generate Excel report" });
     }
   }
 );

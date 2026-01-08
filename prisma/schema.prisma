@@ -26,6 +26,13 @@ enum ExamStatus {
   CLOSED
 }
 
+enum Subject {
+  MATH
+  PHYSICS
+  CHEMISTRY
+}
+
+
 model User {
   id            Int     @id @default(autoincrement())
   rollNo        String  @unique
@@ -47,18 +54,18 @@ model User {
 }
 
 model Question {
-  id            Int     @id @default(autoincrement())
+  id            Int          @id @default(autoincrement())
   questionText  String
-  questionImage String? // Base64 encoded image data
+  questionImage String?
   questionType  QuestionType
-  correctAnswer String // For MCQ: option id, For T/F: "true" or "false"
-  marks         Int     @default(1)
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
+  subject       Subject
+  correctAnswer String
+  marks         Int          @default(4)
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
 
-  // Relations
-  options       Option[]
-  examQuestions ExamQuestion[]
+  options        Option[]
+  examQuestions  ExamQuestion[]
   studentAnswers StudentAnswer[] @relation("StudentAnswerQuestion")
 
   @@map("questions")
@@ -100,7 +107,7 @@ model Exam {
 
 model ExamKey {
   id            Int     @id @default(autoincrement())
-  data          Bytes   // PDF file stored as binary data
+  data          Bytes   
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 
@@ -112,7 +119,7 @@ model ExamKey {
 
 model ExamQuestion {
   id        Int @id @default(autoincrement())
-  order     Int // Question order in exam
+  order     Int 
   
   examId    Int
   exam      Exam @relation(fields: [examId], references: [id], onDelete: Cascade)
@@ -153,7 +160,7 @@ model StudentSubmission {
 
 model StudentAnswer {
   id              Int     @id @default(autoincrement())
-  selectedAnswer  String  // Option id or answer text
+  selectedAnswer  String  
 
   studentId       Int
   student         User @relation(fields: [studentId], references: [id], onDelete: Cascade)
