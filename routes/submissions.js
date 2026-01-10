@@ -170,6 +170,8 @@ router.post(
       let correctAnswers = 0;
       let totalMarks = 0;
       let obtainedMarks = 0;
+      let wrongAnswers = 0;
+
 
       submission.exam.examQuestions.forEach((examQuestion) => {
         totalMarks += examQuestion.question.marks;
@@ -178,17 +180,22 @@ router.post(
           (ans) => ans.questionId === examQuestion.question.id
         );
 
-        if (
-          studentAnswer &&
-          studentAnswer.selectedAnswer === examQuestion.question.correctAnswer
-        ) {
-          correctAnswers += 1;
-          obtainedMarks += examQuestion.question.marks;
+        if (studentAnswer) {
+          if (
+            studentAnswer.selectedAnswer === examQuestion.question.correctAnswer
+          ) {
+            correctAnswers += 1;
+            obtainedMarks += examQuestion.question.marks;
+          } else {
+            wrongAnswers += 1;
+          }
         }
       });
+      const finalScore = obtainedMarks - wrongAnswers;
+
 
       const percentage =
-        totalMarks > 0 ? (obtainedMarks / totalMarks) * 100 : 0;
+        totalMarks > 0 ? (finalScore / totalMarks) * 100 : 0;
 
       // Update submission
       const updatedSubmission = await prisma.studentSubmission.update({
@@ -196,7 +203,7 @@ router.post(
         data: {
           submitted: true,
           endTime: new Date(),
-          score: obtainedMarks,
+          score: finalScore,
         },
       });
 
@@ -206,7 +213,7 @@ router.post(
           studentId,
           submissionId,
           totalMarks,
-          obtainedMarks,
+          finalScore,
           percentage,
           correctAnswers,
           totalQuestions: submission.exam.examQuestions.length,
@@ -216,7 +223,7 @@ router.post(
       res.json({
         message: "Exam submitted",
         result: {
-          obtainedMarks,
+          finalScore,
           totalMarks,
           percentage: percentage.toFixed(2),
           correctAnswers,

@@ -394,7 +394,6 @@ function safeFileName(name) {
     .substring(0, 100);
 }
 
-
 router.get(
   "/exams/:examId/report/excel",
   authMiddleware,
@@ -541,6 +540,7 @@ router.get(
       exam.examQuestions.forEach((eq) => {
         questionStats[eq.questionId] = {
           "Question #": eq.order,
+          Subject: eq.question?.subject || "N/A",
           "Question Text": eq.question?.questionText
             ? eq.question.questionText.substring(0, 100)
             : "[Image / No text]",
@@ -583,7 +583,8 @@ router.get(
 
       questionsSheet["!cols"] = [
         { wch: 10 },
-        { wch: 55 },
+        { wch: 12 },
+        { wch: 50 },
         { wch: 16 },
         { wch: 18 },
         { wch: 14 },
@@ -593,6 +594,185 @@ router.get(
         workbook,
         questionsSheet,
         "Question Analytics"
+      );
+
+      /* ---------- Subject-Wise Report ---------- */
+      const subjectStats = {};
+
+      exam.examQuestions.forEach((eq) => {
+        const subject = eq.question?.subject || "UNKNOWN";
+        if (!subjectStats[subject]) {
+          subjectStats[subject] = {
+            totalQuestions: 0,
+            totalMarks: 0,
+            studentPerformance: {},
+          };
+        }
+        subjectStats[subject].totalQuestions++;
+        subjectStats[subject].totalMarks += eq.question?.marks || 0;
+      });
+
+      adminSubmissions.forEach((sub) => {
+        const studentId = sub.studentId;
+        const studentName = sub.student?.name || "N/A";
+        const rollNo = sub.student?.rollNo || "N/A";
+
+        sub.answers.forEach((ans) => {
+          const subject = ans.question?.subject || "UNKNOWN";
+          if (!subjectStats[subject]) return;
+
+          if (!subjectStats[subject].studentPerformance[studentId]) {
+            subjectStats[subject].studentPerformance[studentId] = {
+              studentName,
+              rollNo,
+              attempted: 0,
+              correct: 0,
+              marksObtained: 0,
+            };
+          }
+
+          const perf = subjectStats[subject].studentPerformance[studentId];
+          perf.attempted++;
+
+          if (
+            ans.question &&
+            ans.selectedAnswer === ans.question.correctAnswer
+          ) {
+            perf.correct++;
+            perf.marksObtained += ans.question.marks || 0;
+          }
+        });
+      });
+
+      const subjectWiseData = [];
+      Object.entries(subjectStats).forEach(([subject, stats]) => {
+        subjectWiseData.push({
+          Subject: subject,
+          "Total Questions": stats.totalQuestions,
+          "Total Marks": stats.totalMarks,
+          "Student Name": "",
+          "Roll No": "",
+          Performance: "",
+        });
+
+        Object.values(stats.studentPerformance).forEach((perf) => {
+          const accuracy =
+            perf.attempted > 0
+              ? ((perf.correct / perf.attempted) * 100).toFixed(2)
+              : "0.00";
+          subjectWiseData.push({
+            Subject: "",
+            "Total Questions": "",
+            "Total Marks": "",
+            "Student Name": perf.studentName,
+            "Roll No": perf.rollNo,
+            Performance: `${perf.correct}/${perf.attempted} (${accuracy}%) | Marks: ${perf.marksObtained}/${stats.totalMarks}`,
+          });
+        });
+
+        subjectWiseData.push({
+          Subject: "",
+          "Total Questions": "",
+          "Total Marks": "",
+          "Student Name": "",
+          "Roll No": "",
+          Performance: "",
+        });
+      });
+
+      const subjectSheet = XLSX.utils.json_to_sheet(subjectWiseData);
+      subjectSheet["!cols"] = [
+        { wch: 15 },
+        { wch: 16 },
+        { wch: 12 },
+        { wch: 20 },
+        { wch: 12 },
+        { wch: 40 },
+      ];
+      XLSX.utils.book_append_sheet(
+        workbook,
+        subjectSheet,
+        "Subject-Wise Report"
+      );
+
+      /* ---------- Student Question Attempts (All in One Sheet) ---------- */
+      const allStudentAttempts = [];
+
+      adminSubmissions.forEach((sub) => {
+        const studentName = sub.student?.name || "Unknown";
+        const rollNo = sub.student?.rollNo || "N/A";
+
+        allStudentAttempts.push({
+          "Student Name": studentName,
+          "Roll No": rollNo,
+          "Q#": "",
+          Subject: "",
+          Question: "--- Student Answers Below ---",
+          "Correct Answer": "",
+          "Student Answer": "",
+          Result: "",
+          Marks: "",
+        });
+
+        exam.examQuestions.forEach((eq) => {
+          const answer = sub.answers.find(
+            (a) => a.questionId === eq.questionId
+          );
+          const question = eq.question;
+
+          const isCorrect =
+            answer &&
+            question &&
+            answer.selectedAnswer === question.correctAnswer;
+
+          allStudentAttempts.push({
+            "Student Name": "",
+            "Roll No": "",
+            "Q#": eq.order,
+            Subject: question?.subject || "N/A",
+            Question: question?.questionText
+              ? question.questionText.substring(0, 60)
+              : "[Image]",
+            "Correct Answer": question?.correctAnswer || "N/A",
+            "Student Answer": answer?.selectedAnswer || "Not Attempted",
+            Result: answer
+              ? isCorrect
+                ? "✓ Correct"
+                : "✗ Wrong"
+              : "Not Attempted",
+            Marks: isCorrect ? question?.marks || 0 : 0,
+          });
+        });
+
+        allStudentAttempts.push({
+          "Student Name": "",
+          "Roll No": "",
+          "Q#": "",
+          Subject: "",
+          Question: "",
+          "Correct Answer": "",
+          "Student Answer": "",
+          Result: "",
+          Marks: "",
+        });
+      });
+
+      const studentAttemptsSheet = XLSX.utils.json_to_sheet(allStudentAttempts);
+      studentAttemptsSheet["!cols"] = [
+        { wch: 20 },
+        { wch: 12 },
+        { wch: 5 },
+        { wch: 12 },
+        { wch: 40 },
+        { wch: 15 },
+        { wch: 15 },
+        { wch: 15 },
+        { wch: 8 },
+      ];
+      XLSX.utils.book_append_sheet(
+        workbook,
+        studentAttemptsSheet,
+        "Student Attempts"
       );
 
       /* ---------- Send File ---------- */
