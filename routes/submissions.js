@@ -85,13 +85,10 @@ router.post(
       const submissionId = parseInt(req.params.submissionId);
       const studentId = req.user.id;
 
-      if (!questionId || !selectedAnswer) {
-        return res
-          .status(400)
-          .json({ error: "Question ID and answer are required" });
+      if (!questionId) {
+        return res.status(400).json({ error: "Question ID is required" });
       }
 
-      // Check if submission belongs to student
       const submission = await prisma.studentSubmission.findUnique({
         where: { id: submissionId },
       });
@@ -104,7 +101,14 @@ router.post(
         return res.status(400).json({ error: "Exam already submitted" });
       }
 
-      // Create or update answer
+      if (selectedAnswer === null || selectedAnswer === "") {
+        await prisma.studentAnswer.deleteMany({
+          where: { submissionId, questionId },
+        });
+
+        return res.json({ message: "Answer cleared" });
+      }
+
       const answer = await prisma.studentAnswer.upsert({
         where: {
           submissionId_questionId: { submissionId, questionId },
@@ -127,6 +131,7 @@ router.post(
     }
   }
 );
+
 
 // Submit exam (Student)
 router.post(
@@ -213,7 +218,7 @@ router.post(
           studentId,
           submissionId,
           totalMarks,
-          finalScore,
+          obtainedMarks: finalScore,
           percentage,
           correctAnswers,
           totalQuestions: submission.exam.examQuestions.length,
