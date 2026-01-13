@@ -74,16 +74,52 @@ router.get("/", authMiddleware, adminMiddleware, async (req, res) => {
     const questions = await prisma.question.findMany({
       include: {
         options: { orderBy: { order: "asc" } },
+        examQuestions: {
+          include: {
+            exam: { select: { title: true } },
+          },
+        },
       },
       orderBy: { id: "asc" },
     });
 
-    res.json({ questions });
+    const subjects = ["MATH", "PHYSICS", "CHEMISTRY"];
+
+    const result = {
+      unused: {},
+      used: {},
+    };
+
+    subjects.forEach((s) => {
+      result.unused[s] = [];
+      result.used[s] = [];
+    });
+
+    questions.forEach((q) => {
+      const formatted = {
+        id: q.id,
+        questionText: q.questionText,
+        questionType: q.questionType,
+        subject: q.subject,
+        marks: q.marks,
+        options: q.options,
+        examTitles: q.examQuestions.map((eq) => eq.exam.title),
+      };
+
+      if (q.examQuestions.length === 0) {
+        result.unused[q.subject].push(formatted);
+      } else {
+        result.used[q.subject].push(formatted);
+      }
+    });
+
+    res.json(result);
   } catch (error) {
     console.error(error);
     res.status(500).json({ error: "Server error" });
   }
 });
+
 
 // Get single question (Admin only)
 router.get("/:id", authMiddleware, adminMiddleware, async (req, res) => {
