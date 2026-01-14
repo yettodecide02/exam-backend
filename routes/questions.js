@@ -71,17 +71,25 @@ router.post("/", authMiddleware, adminMiddleware, async (req, res) => {
 // Get all questions (Admin only)
 router.get("/", authMiddleware, adminMiddleware, async (req, res) => {
   try {
-    const questions = await prisma.question.findMany({
-      include: {
-        options: { orderBy: { order: "asc" } },
-        examQuestions: {
-          include: {
-            exam: { select: { title: true } },
-          },
-        },
-      },
-      orderBy: { id: "asc" },
-    });
+   const questions = await prisma.question.findMany({
+     where: {
+       createdAt: {
+         gte: new Date(Date.now() - 24 * 60 * 60 * 1000),
+       },
+       examQuestions: {
+         none: {},
+       },
+     },
+     include: {
+       options: { orderBy: { order: "asc" } },
+       examQuestions: {
+         include: {
+           exam: { select: { title: true } },
+         },
+       },
+     },
+     orderBy: { id: "asc" },
+   });
 
     const subjects = ["MATH", "PHYSICS", "CHEMISTRY"];
 

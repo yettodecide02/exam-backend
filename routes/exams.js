@@ -24,7 +24,7 @@ router.post("/", authMiddleware, adminMiddleware, async (req, res) => {
       data: {
         title,
         description: description || null,
-        totalDuration,
+        totalDuration: Number(totalDuration),
         scheduledTime: scheduledTime ? new Date(scheduledTime) : null,
         status: "DRAFT",
       },
