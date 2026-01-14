@@ -108,7 +108,6 @@ router.post("/login", async (req, res) => {
   }
 });
 
-// Get profile
 router.get("/profile", (req, res) => {
   try {
     res.json({
